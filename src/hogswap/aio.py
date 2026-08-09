@@ -200,6 +200,57 @@ class AsyncHogswapClient:
                     f"credit_balance() shortly", status=0, detail={"offer": offer})
         return {"offer": offer, "receipts": receipts, "balance": balance}
 
+    # ── watches: standing conditions + per-key SSE alerts (1.1.0) ───
+
+    async def put_watch(self, **p: Any) -> Dict[str, Any]:
+        """See :meth:`hogswap.HogswapClient.put_watch`."""
+        return await asyncio.to_thread(lambda: self._sync.put_watch(**p))
+
+    async def watches(self) -> Dict[str, Any]:
+        """See :meth:`hogswap.HogswapClient.watches`."""
+        return await asyncio.to_thread(self._sync.watches)
+
+    async def delete_watch(self, client_key: str) -> Dict[str, Any]:
+        """See :meth:`hogswap.HogswapClient.delete_watch`."""
+        return await asyncio.to_thread(self._sync.delete_watch, client_key)
+
+    def watch_stream_url(self, *, since_seq: Optional[int] = None) -> str:
+        """See :meth:`hogswap.HogswapClient.watch_stream_url`."""
+        return self._sync.watch_stream_url(since_seq=since_seq)
+
+    async def watch_events(self, *, since_seq: Optional[int] = None,
+                           timeout: float = 60.0):
+        """Async iterator over the per-key SSE alert stream — the sync
+        reader runs in a worker thread and events bridge through an
+        asyncio queue. Same semantics as the sync generator (hello
+        first, at-least-once, de-dupe by seq). Note: abandoning the
+        iterator leaves the reader thread to exit on its next socket
+        timeout (≤ ``timeout`` seconds) — harmless, but prefer letting
+        the stream end or bounding it yourself."""
+        loop = asyncio.get_running_loop()
+        q: asyncio.Queue = asyncio.Queue(maxsize=256)
+        end = object()
+
+        def _pump() -> None:
+            try:
+                for ev in self._sync.watch_events(since_seq=since_seq,
+                                                  timeout=timeout):
+                    loop.call_soon_threadsafe(q.put_nowait, ev)
+            except BaseException as e:                       # noqa: BLE001
+                loop.call_soon_threadsafe(q.put_nowait, e)
+                return
+            loop.call_soon_threadsafe(q.put_nowait, end)
+
+        import threading
+        threading.Thread(target=_pump, daemon=True).start()
+        while True:
+            item = await q.get()
+            if item is end:
+                return
+            if isinstance(item, BaseException):
+                raise item
+            yield item
+
     # ── market data (all cached ~5s at the edge) ─────────────────────
 
     async def health(self) -> Dict[str, Any]:

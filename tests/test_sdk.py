@@ -538,6 +538,101 @@ class AsyncClientTests(unittest.TestCase):
         asyncio.run(main())
 
 
+# ── max_legs + watches (1.1.0) ─────────────────────────────────────
+
+class MaxLegsTests(unittest.TestCase):
+    def test_rides_wire_only_when_given_with_bounds(self):
+        client, calls = stub_client(200, {})
+        client.swap_quote(asset_in=0, asset_out=1, amount_in=5)
+        self.assertNotIn("max_legs", sent_body(calls[0]))
+        client.swap_quote(asset_in=0, asset_out=1, amount_in=5, max_legs=3)
+        self.assertEqual(sent_body(calls[1])["max_legs"], 3)
+        for bad in (0, 17, "3"):
+            with self.assertRaises(ValidationError, msg=f"max_legs={bad}"):
+                client.swap_quote(asset_in=0, asset_out=1, amount_in=5,
+                                  max_legs=bad)
+
+
+class WatchTests(unittest.TestCase):
+    def test_put_watch_maps_both_kinds(self):
+        client, calls = stub_client(200, {"watch": {}})
+        client.put_watch(client_key="v:1", kind="target", asset_in=0,
+                         asset_out=31566704, amount_in=1_000_000,
+                         min_out=900_000, rearm_bps=40, cooldown_s=60)
+        sent = sent_body(calls[0])
+        self.assertEqual(sent["client_key"], "v:1")
+        self.assertEqual(sent["min_out"], 900_000)
+        self.assertEqual(sent["rearm_bps"], 40)
+        self.assertEqual(sent["cooldown_s"], 60)
+        self.assertNotIn("margin_bps", sent)   # server default applies
+        client.put_watch(client_key="p:1", kind="price", asset_id=0,
+                         op="gte", threshold_usd_micro=250_000)
+        sent2 = sent_body(calls[1])
+        self.assertEqual(sent2["threshold_usd_micro"], 250_000)
+        self.assertEqual(sent2["op"], "gte")
+        with self.assertRaises(ValidationError):
+            client.put_watch(client_key="x", kind="nope")
+        with self.assertRaises(ValidationError):
+            client.put_watch(client_key="", kind="price", asset_id=0,
+                             op="gte", threshold_usd_micro=1)
+
+    def test_delete_watch_uses_escaped_delete(self):
+        client, calls = stub_client(200, {"deleted": "a b"})
+        client.delete_watch("a b")
+        self.assertTrue(calls[0]["url"].endswith("/watches/a%20b"))
+        self.assertEqual(calls[0]["method"], "DELETE")
+
+    def test_watch_stream_url_needs_key_and_carries_params(self):
+        client, _ = stub_client(200, {}, api_key="hsk_url")
+        url = client.watch_stream_url(since_seq=7)
+        self.assertIn("/watches/stream?key=hsk_url", url)
+        self.assertIn("since_seq=7", url)
+        bare, _ = stub_client(200, {})
+        with self.assertRaises(ValidationError):
+            bare.watch_stream_url()
+
+    def test_watch_events_requires_api_key(self):
+        client, _ = stub_client(200, {})
+        with self.assertRaises(ValidationError):
+            next(client.watch_events())
+
+    def test_sse_parser_skips_noise_and_yields_json(self):
+        from hogswap.client import _parse_sse_lines
+        lines = [
+            b"event: hello",
+            b'data: {"type":"hello","seq":2}',
+            b"",
+            b": ka",
+            b"",
+            b"id: 3",
+            b"event: watch",
+            b'data: {"type":"fired",',
+            b'data: "seq":3}',
+            b"",
+            b"data: not json",
+            b"",
+        ]
+        events = list(_parse_sse_lines(lines))
+        self.assertEqual([e["seq"] for e in events], [2, 3])
+        self.assertEqual(events[1]["type"], "fired")
+
+    def test_async_watch_wrappers(self):
+        async def main():
+            client, calls = stub_client(200, {"watch": {}},
+                                        async_client=True)
+            await client.put_watch(client_key="v:1", kind="price",
+                                   asset_id=0, op="lte",
+                                   threshold_usd_micro=5)
+            self.assertEqual(sent_body(calls[0])["op"], "lte")
+            await client.delete_watch("v:1")
+            self.assertEqual(calls[1]["method"], "DELETE")
+            # async watch_events surfaces the no-key error via the bridge
+            with self.assertRaises(ValidationError):
+                async for _ in client.watch_events():
+                    break
+        asyncio.run(main())
+
+
 # ── optional account_signer (lazy py-algorand-sdk) ──────────────────────
 
 try:

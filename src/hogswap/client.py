@@ -70,6 +70,7 @@ class HogswapClient:
     def swap_quote(self, *, asset_in: int, asset_out: int, amount_in: int,
                    slippage_bps: int = 50, max_hops: int = 3,
                    cover_algo_fee: bool = False,
+                   max_legs: Optional[int] = None,
                    sender: Optional[str] = None) -> Dict[str, Any]:
         """Quote a swap: ``amount_in`` of ``asset_in`` → ``asset_out``.
 
@@ -79,19 +80,29 @@ class HogswapClient:
         :param slippage_bps: slippage tolerance (50 = 0.5%)
         :param cover_algo_fee: deliver an ALGO rebate covering network
             fees alongside the output
+        :param max_legs: caller-capped route complexity (1-16): bound
+            the TOTAL leg count, parallel pool splits included —
+            ``max_hops`` bounds path DEPTH only. For callers that
+            replay the session under their own resource budget
+            (contract vaults, composed groups). The planner re-solves
+            to fit — slightly worse price at size; 404 when nothing
+            fits.
         :param sender: overrides the client default
         :returns: quote response (see docs/API.md) — ``expected_out`` /
             ``min_out_at_slippage`` are what the contract actually
             delivers (routing fee already included).
         """
-        return self._quote({
+        body = {
             "asset_in": _int(asset_in, "asset_in"),
             "asset_out": _int(asset_out, "asset_out"),
             "amount_in": _int(amount_in, "amount_in"),
             "slippage_bps": _bps(slippage_bps),
             "max_hops": _hops(max_hops),
             "cover_algo_fee": cover_algo_fee,
-        }, sender)
+        }
+        if max_legs is not None:
+            body["max_legs"] = _legs(max_legs)
+        return self._quote(body, sender)
 
     def exact_out_quote(self, *, asset_in: int, asset_out: int, amount_out: int,
                         slippage_bps: int = 50, max_hops: int = 3,
@@ -468,6 +479,136 @@ class HogswapClient:
         """Protocol-wide TVL."""
         return self._get("/tvl")
 
+    # ── watches: standing conditions + per-key SSE alerts (1.1.0) ───
+    #
+    # Register a condition once, hold ONE outbound SSE connection, get
+    # pushed an event the block it arms — stop polling. Requires an
+    # api_key (self-issue via register/register_verify); watches are
+    # FREE and never consume credits. Events are HINTS (numbers only,
+    # no quote attached): re-quote at fire time — delivery is still
+    # gated by your quote's on-chain floor.
+
+    def put_watch(self, *, client_key: str, kind: str,
+                  asset_in: Optional[int] = None,
+                  asset_out: Optional[int] = None,
+                  amount_in: Optional[int] = None,
+                  min_out: Optional[int] = None,
+                  margin_bps: Optional[int] = None,
+                  asset_id: Optional[int] = None,
+                  op: Optional[str] = None,
+                  threshold_usd_micro: Optional[int] = None,
+                  rearm_bps: Optional[int] = None,
+                  cooldown_s: Optional[int] = None,
+                  ttl_s: Optional[int] = None) -> Dict[str, Any]:
+        """Register or REPLACE a watch — idempotent upsert by
+        ``client_key`` (replacing resets its arming state).
+
+        Kinds: ``"target"`` (size-aware — fires when the estimated
+        output for ``amount_in`` of asset_in→asset_out, from per-block
+        analytics prices minus the disclosed ``margin_bps`` haircut
+        (default 30), crosses ``min_out``) and ``"price"`` (advisory —
+        fires when the asset's µUSD price crosses
+        ``threshold_usd_micro`` in direction ``op``, "gte"/"lte").
+
+        Arming: edge-triggered one-shot; re-arms only after a
+        ``rearm_bps`` retreat (default 25) AND ``cooldown_s`` elapsed
+        (default 0). ``ttl_s`` (default 86400, max 7d) auto-expires
+        the watch — refresh by re-upserting."""
+        if not client_key or not isinstance(client_key, str):
+            raise ValidationError("put_watch() requires client_key")
+        body: Dict[str, Any] = {"client_key": client_key, "kind": kind}
+        if kind == "target":
+            body["asset_in"] = _int(asset_in, "asset_in")
+            body["asset_out"] = _int(asset_out, "asset_out")
+            body["amount_in"] = _int(amount_in, "amount_in")
+            body["min_out"] = _int(min_out, "min_out")
+        elif kind == "price":
+            body["asset_id"] = _int(asset_id, "asset_id")
+            body["op"] = op
+            body["threshold_usd_micro"] = _int(
+                threshold_usd_micro, "threshold_usd_micro")
+        else:
+            raise ValidationError(
+                "put_watch() kind must be 'target' or 'price'")
+        if margin_bps is not None:
+            body["margin_bps"] = _int(margin_bps, "margin_bps")
+        if rearm_bps is not None:
+            body["rearm_bps"] = _int(rearm_bps, "rearm_bps")
+        if cooldown_s is not None:
+            body["cooldown_s"] = _int(cooldown_s, "cooldown_s")
+        if ttl_s is not None:
+            body["ttl_s"] = _int(ttl_s, "ttl_s")
+        return self._post("/watches", body)
+
+    def watches(self) -> Dict[str, Any]:
+        """This key's watches + ``latest_seq`` (stream reconciliation)."""
+        return self._get("/watches")
+
+    def delete_watch(self, client_key: str) -> Dict[str, Any]:
+        """Delete a watch by its ``client_key``."""
+        if not client_key or not isinstance(client_key, str):
+            raise ValidationError("delete_watch() requires client_key")
+        from urllib.parse import quote as _q
+        return request_json(self._transport, self._timeout, self.base_url,
+                            "DELETE", f"/watches/{_q(client_key, safe='')}",
+                            self.api_key)
+
+    def watch_events(self, *, since_seq: Optional[int] = None,
+                     timeout: float = 60.0):
+        """Yield parsed alert events from the per-key SSE stream — a
+        BLOCKING generator (network). The first event is
+        ``{"type": "hello", "seq": ...}`` — a hello seq LOWER than the
+        last one you processed means the backend restarted (the replay
+        ring is fresh): reconcile via :meth:`watches`. Delivery is
+        AT-LEAST-ONCE — de-duplicate by ``seq``.
+
+            for ev in client.watch_events(since_seq=last):
+                if ev["type"] == "fired":
+                    crank(ev)   # numbers only — re-quote NOW
+
+        :param since_seq: replay events after this seq first
+        :param timeout: per-read socket timeout; the server keepalives
+            every ~15s, so a quiet-but-alive stream never trips it —
+            a dead connection raises :class:`NetworkError` within it.
+        """
+        if not self.api_key:
+            raise ValidationError(
+                "watch_events() requires api_key (watches are per-key)")
+        import urllib.request as _rq
+        qs = (f"?since_seq={_int(since_seq, 'since_seq')}"
+              if since_seq is not None else "")
+        req = _rq.Request(
+            f"{self.base_url}/watches/stream{qs}",
+            headers={"X-API-Key": self.api_key,
+                     "Accept": "text/event-stream"})
+        try:
+            resp = _rq.urlopen(req, timeout=timeout)
+        except Exception as cause:
+            raise NetworkError(
+                f"request to /watches/stream failed: {cause}") from cause
+        try:
+            for event in _parse_sse_lines(resp):
+                yield event
+        except Exception as cause:
+            raise NetworkError(
+                f"watch stream dropped: {cause}") from cause
+        finally:
+            try:
+                resp.close()
+            except Exception:                                # noqa: BLE001
+                pass
+
+    def watch_stream_url(self, *, since_seq: Optional[int] = None) -> str:
+        """Stream URL for SSE clients that cannot set headers (the key
+        rides ``?key=`` — prefer :meth:`watch_events`; only use this
+        where the URL won't be logged)."""
+        if not self.api_key:
+            raise ValidationError("watch_stream_url() requires api_key")
+        url = f"{self.base_url}/watches/stream?key={self.api_key}"
+        if since_seq is not None:
+            url += f"&since_seq={_int(since_seq, 'since_seq')}"
+        return url
+
     # ── internals ────────────────────────────────────────────────────
 
     def _quote(self, body: Dict[str, Any],
@@ -561,6 +702,38 @@ def _hops(v: Any) -> int:
     if not 1 <= n <= 4:
         raise ValidationError(f"max_hops must be 1-4, got {n}")
     return n
+
+
+def _legs(v: Any) -> int:
+    n = _int(v, "max_legs")
+    if not 1 <= n <= 16:
+        raise ValidationError(f"max_legs must be 1-16, got {n}")
+    return n
+
+
+def _parse_sse_lines(lines: Any):
+    """Parse an iterable of SSE lines (bytes or str) into JSON events.
+    Frames are blank-line delimited; only ``data:`` lines matter
+    (``event:``/``id:`` fields and ``:`` keepalive comments are
+    skipped). Unparsable frames are dropped, never raised."""
+    import json as _json
+    data: List[str] = []
+    for raw in lines:
+        line = raw.decode("utf-8", "replace") if isinstance(raw, bytes) \
+            else str(raw)
+        line = line.rstrip("\r\n")
+        if line == "":
+            if data:
+                try:
+                    yield _json.loads("\n".join(data))
+                except ValueError:
+                    pass
+                data = []
+            continue
+        if line.startswith("data: "):
+            data.append(line[6:])
+        elif line.startswith("data:"):
+            data.append(line[5:])
 
 
 def _int(v: Any, name: str) -> int:

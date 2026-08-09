@@ -118,6 +118,40 @@ Market data (all edge-cached ~5s): `assets`, `asset`, `asset_pools`, `pools`,
 Batch lookups: `assets(ids=[...])`, `prices([...])`, `assets_tvl([...])` —
 up to 100 asset ids per call.
 
+**Bounded-complexity routes (1.1.0):** pass `max_legs` (1-16) to
+`swap_quote` to cap the TOTAL leg count, parallel pool splits
+included — `max_hops` bounds depth only. Built for callers that
+replay the session under their own resource budget (contract vaults,
+composed groups): you get the best route *that fits*, at a slightly
+worse price, instead of a rejection.
+
+## Watches: server-side arming over SSE (1.1.0)
+
+Stop polling for prices: register a standing condition once and get
+pushed an event the block it arms. Free with any self-issued API key.
+
+```python
+client = HogswapClient(api_key="hsk_...")
+
+# "Tell me when swapping 100 ALGO would deliver >= 8.65 USDC."
+client.put_watch(
+    client_key="my-bot:algo-usdc", kind="target",
+    asset_in=0, asset_out=31566704,
+    amount_in=100_000_000, min_out=8_650_000,
+)
+
+for ev in client.watch_events():          # blocking generator
+    if ev["type"] == "fired":
+        ...  # numbers only — re-quote NOW, then execute
+
+# async client: same surface, `async for` over watch_events()
+```
+
+Edge-triggered with per-watch re-arm hysteresis and cooldown; TTL
+auto-expiry; at-least-once delivery with seq-numbered replay. Events
+are hints — fills stay gated by your quote's on-chain floor. Details:
+[`docs/API.md`](docs/API.md).
+
 **Live block stream** — the one endpoint without a wrapper method: it's
 plain Server-Sent Events at `GET /stream/blocks`; use any SSE client.
 
