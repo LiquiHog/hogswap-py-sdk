@@ -1,0 +1,33 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # 3.9 is the floor we claim — asyncio.to_thread and the typing
+        # surface are exactly where older runtimes break, so the matrix
+        # starts there.
+        python: ["3.9", "3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install .
+      # First pass with NO third-party packages: the zero-dependency
+      # claim is part of the contract (account_signer's real-signing
+      # test skips itself; its missing-dep hint test still runs).
+      - run: python -m unittest discover -s tests -v
+      # Second pass with the optional signing extra installed — the
+      # skipped test now runs against real py-algorand-sdk.
+      - run: python -m pip install py-algorand-sdk
+      - run: python -m unittest discover -s tests -v
