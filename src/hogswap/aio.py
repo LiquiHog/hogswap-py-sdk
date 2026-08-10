@@ -289,6 +289,12 @@ class AsyncHogswapClient:
         """See :meth:`hogswap.HogswapClient.stamm_pools`."""
         return await asyncio.to_thread(self._sync.stamm_pools)
 
+    async def lp(self, asset_id: int, *,
+                 amount: Optional[int] = None) -> Dict[str, Any]:
+        """See :meth:`hogswap.HogswapClient.lp`."""
+        return await asyncio.to_thread(
+            lambda: self._sync.lp(asset_id, amount=amount))
+
     async def pair(self, asset_a: int, asset_b: int) -> Dict[str, Any]:
         """See :meth:`hogswap.HogswapClient.pair`."""
         return await asyncio.to_thread(self._sync.pair, asset_a, asset_b)

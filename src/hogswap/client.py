@@ -459,6 +459,23 @@ class HogswapClient:
         """STAMM pools with per-tier state (for LP flows)."""
         return self._get("/stamm/pools")
 
+    def lp(self, asset_id: int, *,
+           amount: Optional[int] = None) -> Dict[str, Any]:
+        """Value an LP position (1.2.0).
+
+        `amount` is in LP BASE units (what the account holds) and adds
+        the position's USD value plus the redeemable amount of each
+        underlying. Per-unit figures are per WHOLE LP token; values are
+        a proportional-share redemption at analytics prices — no
+        slippage, no exit fee, not a market quote. Fields are null
+        rather than guessed when supply or a reserve price is missing.
+        Raises 404 if the asset is not a known LP token; find ids via
+        ``pools()[...]["lp_asset_id"]`` or, for STAMM, each
+        ``stamm_pools()[...]["tier_breakdown"][...]["lp_asset_id"]``.
+        """
+        return self._get(f"/lp/{_int(asset_id, 'asset_id')}",
+                         {"amount": amount})
+
     def pair(self, asset_a: int, asset_b: int) -> Dict[str, Any]:
         """Pair-level view between two assets."""
         return self._get(f"/pairs/{_int(asset_a, 'asset_a')}/{_int(asset_b, 'asset_b')}")

@@ -112,8 +112,17 @@ The import name is `hogswap`. Add local-signing support (optional) with
 | `swap` | quote + execute in one call |
 
 Market data (all edge-cached ~5s): `assets`, `asset`, `asset_pools`, `pools`,
-`pool`, `stamm_pools`, `pair`, `price`, `prices`, `price_anchors`,
-`staking_assets`, `tvl`, `assets_tvl`, `health`.
+`pool`, `stamm_pools`, `lp`, `pair`, `price`, `prices`,
+`price_anchors`, `staking_assets`, `tvl`, `assets_tvl`, `health`.
+
+**LP positions (1.2.0):** `lp(asset_id, amount=None)` values a
+liquidity-provider token — issuing pool and STAMM tier, what one WHOLE
+token is backed by, USD value, and the redeemable amount of each
+underlying for a holding (`amount` in LP base units). Find ids on
+`pools()[...]["lp_asset_id"]` or each
+`stamm_pools()[...]["tier_breakdown"][...]["lp_asset_id"]`. Values are
+a proportional-share redemption at analytics prices — no slippage, no
+exit fee, null rather than guessed when a price or supply is missing.
 
 Batch lookups: `assets(ids=[...])`, `prices([...])`, `assets_tvl([...])` —
 up to 100 asset ids per call.

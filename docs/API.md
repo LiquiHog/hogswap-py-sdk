@@ -145,6 +145,7 @@ the connected account (they all are).
 | `/pools` | `pools(...)` | pools across every DEX |
 | `/pools/{id}` | `pool(id)` | one pool |
 | `/stamm/pools` | `stamm_pools()` | STAMM pools with per-tier state (LP flows) |
+| `/lp/{id}?amount` | `lp(id, amount=None)` | value an LP position: issuing pool/tier, per-whole-token backing, USD value, redeemable underlyings |
 | `/pairs/{a}/{b}` | `pair(a, b)` | pair view between two assets |
 | `/price/{id}` | `price(id)` | `price_algo_micro`, `price_usd_micro`, `price_confidence_bps` |
 | `/prices/anchors` | `price_anchors()` | the pricing engine's anchor assets |
