@@ -28,6 +28,7 @@ from .errors import (
     QuoteExpiredError,
     RateLimitError,
     ValidationError,
+    MissingOptInError,
 )
 
 _USER_AGENT = f"hogswap-py-sdk/{__version__}"
@@ -107,7 +108,13 @@ def request_json(transport: Transport, timeout: float, base_url: str, method: st
     else:
         msg = _HTTP_REASONS.get(res.status, f"HTTP {res.status}")
 
-    status, kw = res.status, {"status": res.status, "detail": detail}
+    # Machine-readable siblings the API adds next to `detail`
+    # (2026-08-10). Absent on older responses -> None.
+    code = payload.get("error") if isinstance(payload, dict) else None
+    assets = payload.get("assets") if isinstance(payload, dict) else None
+    status = res.status
+    kw = {"status": res.status, "detail": detail, "code": code,
+          "assets": assets}
     if status == 402:
         # The body IS the x402 offer — carry it whole so callers can
         # pay it (pay_invoice / topup_with_assets) and retry.
@@ -135,5 +142,7 @@ def request_json(transport: Transport, timeout: float, base_url: str, method: st
             raise NoRouteError(msg, **kw)
         raise NotFoundError(msg, **kw)  # unknown asset/pool/pair
     if status in (400, 422):
+        if code == "missing_opt_in":
+            raise MissingOptInError(msg, **kw)
         raise ValidationError(msg, **kw)
     raise ApiError(msg, **kw)

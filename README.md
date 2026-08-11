@@ -115,6 +115,26 @@ Market data (all edge-cached ~5s): `assets`, `asset`, `asset_pools`, `pools`,
 `pool`, `stamm_pools`, `lp`, `pair`, `price`, `prices`,
 `price_anchors`, `staking_assets`, `tvl`, `assets_tvl`, `health`.
 
+**Routing fee, surfaced (1.3.0):** every SWAP quote carries
+`router_fee_bps_nominal` / `_effective`, `router_fee_amount` (already
+deducted from `expected_out` — display it, don't subtract it),
+`router_fee_amount_undiscounted` and `router_fee_asset` (always the
+output asset). Pass `sender=` and you also get `hog_holdings_micro`
+and `hog_discount_pct`; "you saved" is
+`router_fee_amount_undiscounted - router_fee_amount`. The fee is 5 bps
+of notional output, reduced proportionally by HOG held, fully waived
+at 100 HOG.
+
+**Exact-out bound (1.3.0):** exact-out responses add
+`max_in_at_slippage`, the worst-case spend — in that mode min-out is
+pinned to `amount_out`, so the input is the bound that matters.
+
+**`MissingOptInError` (1.3.0):** 422s where the signer lacks an OUTPUT
+asset opt-in now raise this instead of a bare `ValidationError` (which
+it subclasses, so existing handlers still work). Ids are on
+``.assets``; every error also gains ``.code``, the API's stable
+machine code, alongside the human ``.detail``.
+
 **LP positions (1.2.0):** `lp(asset_id, amount=None)` values a
 liquidity-provider token — issuing pool and STAMM tier, what one WHOLE
 token is backed by, USD value, and the redeemable amount of each

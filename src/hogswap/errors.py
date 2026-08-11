@@ -19,12 +19,21 @@ from typing import Any, Optional
 class HogswapError(Exception):
     """Base class for every error this SDK raises."""
 
-    def __init__(self, message: str, *, status: int = 0, detail: Any = None) -> None:
+    def __init__(self, message: str, *, status: int = 0, detail: Any = None,
+                 code: Optional[str] = None,
+                 assets: Optional[list] = None) -> None:
         super().__init__(message)
         #: HTTP status code (0 for network-level failures).
         self.status = status
-        #: The API's ``detail`` payload, when present.
+        #: The API's ``detail`` payload — a human-readable sentence.
         self.detail = detail
+        #: Stable machine code from the API's ``error`` field, when
+        #: present (e.g. ``"missing_opt_in"``). Branch on this rather
+        #: than on ``detail``, whose wording may change. ``None`` on
+        #: responses that predate it.
+        self.code = code
+        #: Asset ids the error refers to, when the API supplies them.
+        self.assets = assets
 
 
 class NetworkError(HogswapError):
@@ -35,9 +44,9 @@ class RateLimitError(HogswapError):
     """HTTP 429 — either the 30-quotes-per-10s edge limit or the
     4-concurrent-requests-per-IP guard. Back off and retry."""
 
-    def __init__(self, message: str, *, status: int = 0, detail: Any = None,
-                 retry_after_seconds: Optional[float] = None) -> None:
-        super().__init__(message, status=status, detail=detail)
+    def __init__(self, message: str, *, retry_after_seconds: Optional[float] = None,
+                 **kw: Any) -> None:
+        super().__init__(message, **kw)
         #: Wait before retrying: the response's Retry-After header when
         #: present, else the ~10s block window.
         self.retry_after_seconds: float = 10 if retry_after_seconds is None else retry_after_seconds
@@ -64,15 +73,24 @@ class PaymentRequiredError(HogswapError):
     entry with ``client.pay_invoice(...)`` or top up credits with
     ``client.topup_with_assets(...)``, then retry."""
 
-    def __init__(self, message: str, *, status: int = 0, detail: Any = None,
-                 offer: Any = None) -> None:
-        super().__init__(message, status=status, detail=detail)
+    def __init__(self, message: str, *, offer: Any = None, **kw: Any) -> None:
+        super().__init__(message, **kw)
         #: The x402 offer body (``x402_version``, ``accepts``, ...).
         self.offer = offer
 
 
 class ValidationError(HogswapError):
     """HTTP 400/422 — the request shape or values were rejected."""
+
+
+class MissingOptInError(ValidationError):
+    """HTTP 422 with ``error: "missing_opt_in"`` — the signer has not
+    opted into one or more OUTPUT assets, so the group cannot be built.
+    The ids are on ``.assets``; opt in, then request a fresh quote.
+
+    Subclasses :class:`ValidationError` so existing
+    ``except ValidationError`` keeps working unchanged.
+    """
 
 
 class NoRouteError(HogswapError):

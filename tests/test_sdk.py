@@ -679,3 +679,42 @@ class AccountSignerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class ErrorCodeTests(unittest.TestCase):
+    """The API adds machine-readable siblings next to `detail`
+    (2026-08-10). Every error subclass must forward them — the first
+    cut broke RateLimitError and PaymentRequiredError, whose custom
+    __init__ did not accept the new kwargs."""
+
+    def test_base_error_carries_code_and_assets(self):
+        from hogswap import HogswapError
+        e = HogswapError("m", status=422, detail="d",
+                         code="missing_opt_in", assets=[1, 2])
+        self.assertEqual(e.code, "missing_opt_in")
+        self.assertEqual(e.assets, [1, 2])
+
+    def test_missing_optin_subclasses_validation_error(self):
+        from hogswap import MissingOptInError, ValidationError
+        e = MissingOptInError("m", status=422, code="missing_opt_in",
+                              assets=[31566704])
+        self.assertIsInstance(e, ValidationError)   # old catches still work
+        self.assertEqual(e.assets, [31566704])
+
+    def test_every_subclass_accepts_the_new_kwargs(self):
+        import hogswap.errors as E
+        kw = dict(status=429, detail="d", code="x", assets=[1])
+        for cls in (E.RateLimitError, E.PaymentRequiredError, E.ApiError,
+                    E.ValidationError, E.NotFoundError, E.NoRouteError,
+                    E.QuoteExpiredError, E.ExecuteBudgetError,
+                    E.MissingOptInError, E.NetworkError):
+            with self.subTest(cls=cls.__name__):
+                err = cls("m", **kw)
+                self.assertEqual(err.code, "x")
+                self.assertEqual(err.assets, [1])
+
+    def test_defaults_stay_none_for_older_responses(self):
+        from hogswap import ApiError
+        e = ApiError("m", status=500, detail="boom")
+        self.assertIsNone(e.code)
+        self.assertIsNone(e.assets)
+

@@ -36,6 +36,7 @@ from .errors import (
     QuoteExpiredError,
     RateLimitError,
     ValidationError,
+    MissingOptInError,
 )
 from .signing import account_signer
 
@@ -63,6 +64,7 @@ __all__ = [
     "ExecuteBudgetError",
     "PaymentRequiredError",
     "ValidationError",
+    "MissingOptInError",
     "NoRouteError",
     "ApiError",
 ]
